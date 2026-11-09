@@ -386,11 +386,6 @@ def make_excel(data):
     output.seek(0)
     return output.getvalue()
 
-
-# ---------------------------------------------------------------------
-# FILE UPLOAD - SAME WORKFLOW AS PRODUCTIVITY
-# ---------------------------------------------------------------------
-st.subheader("ARCHIVOS DE ENTRADA")
 file_col1, file_col2, file_col3 = st.columns(3)
 
 with file_col1:
@@ -408,12 +403,12 @@ with file_col3:
 
 if st.button("GENERAR DASHBOARD", type="primary", use_container_width=True):
     if not all([pack_file, location_file, balance_file]):
-        st.error("Carga los tres archivos necesarios: Pack, Locations y Balance.")
+        st.error("Carga los archivos necesarios")
     else:
         progress = st.progress(0)
         status = st.empty()
         try:
-            status.info("Procesando archivos y calculando ocupación...")
+            status.info("Procesando archivos...")
             result = process_dashboard(
                 BytesIO(pack_file.getvalue()),
                 BytesIO(location_file.getvalue()),
@@ -421,7 +416,7 @@ if st.button("GENERAR DASHBOARD", type="primary", use_container_width=True):
             )
           
             progress.progress(65)
-            status.info("Preparando Excel de resultados...")
+            status.info("Preparando Excel...")
             excel_bytes = make_excel(result)
 
             stamp = datetime.now().strftime("%d-%m-%Y")
@@ -430,16 +425,12 @@ if st.button("GENERAR DASHBOARD", type="primary", use_container_width=True):
             st.session_state["warehouse_filename"] = f"OCCUPATION_{stamp}.xlsx"
 
             progress.progress(100)
-            status.success("Dashboard generado correctamente.")
+            status.success("Se ha generado con éxito.")
         except Exception as exc:
             progress.empty()
             status.error("No se pudo generar el dashboard.")
             st.exception(exc)
 
-
-# ---------------------------------------------------------------------
-# DASHBOARD
-# ---------------------------------------------------------------------
 if st.session_state["warehouse_data"] is not None:
     data = st.session_state["warehouse_data"]
     total = data["total"].copy()
@@ -456,7 +447,6 @@ if st.session_state["warehouse_data"] is not None:
     st.divider()
     st.subheader("FILTROS")
 
-    # Los tres filtros principales del dashboard
     area_map = {"4": "SECO", "3": "CONGELADO", "2": "REFRIGERADO"}
     area_options = sorted(
         total["PUTAWAYZONE"].astype(str).str[0:1].map(area_map)
@@ -488,7 +478,6 @@ if st.session_state["warehouse_data"] is not None:
             "CLIENTE", client_options, placeholder="Todos los clientes"
         )
 
-    # Aplicar filtros de área y zona a las ubicaciones
     filtered_total = total.copy()
     filtered_total["AREA"] = (
         filtered_total["PUTAWAYZONE"].astype(str).str[0:1]
@@ -505,15 +494,12 @@ if st.session_state["warehouse_data"] is not None:
             filtered_total["PUTAWAYZONE"].astype(str).isin(selected_zones)
         ]
 
-    # Aplicar el filtro de cliente al inventario
     filtered_inventory = data["inventory"].copy()
     if selected_clients:
         filtered_inventory = filtered_inventory[
             filtered_inventory["OWNER"].astype(str).isin(selected_clients)
         ]
 
-    # Recalcular ocupación para los clientes seleccionados.
-    # Si no hay cliente seleccionado, se conserva la ocupación global original.
     if selected_clients:
         client_loc = (
             filtered_inventory.groupby("LOC", as_index=False)
@@ -579,7 +565,6 @@ if st.session_state["warehouse_data"] is not None:
         .fillna(0).mul(100).round(2)
     )
 
-    # Recalcular LPN por zona, incluyendo las ubicaciones virtuales.
     inventory_for_lpn = filtered_inventory.copy()
     zone_map = data["location_master"][
         ["LOC", "PUTAWAYZONE"]

@@ -1,8 +1,6 @@
-import os
 import sys
 from pathlib import Path
 
-import pandas as pd
 import streamlit as st
 
 st.set_page_config(page_title="Editar estructuras", page_icon="🛠️", layout="wide")
@@ -12,74 +10,72 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
     
-from engine.structure_builder import (list_structures_file,
-                                      extract_parameters,
-                                      edit_structure,
-                                      delete_structure)
+from engine.browser_folder import (edit_structure_files, folder_access,
+                                   queue_folder_action, read_structure_parameters)
 
 st.title("EDITAR ESTRUCTURAS")
 st.divider()
-root_path =  st.session_state.get("root_path", "")
+folder = folder_access()
+if not folder:
+    st.warning("Selecciona la carpeta principal para continuar.")
+    st.stop()
 
-if not root_path:
-    st.warning("Configura primero la carpeta principal.")
-    st.stop()
-if not os.path.isdir(root_path):
-    st.error(f"La carpeta no existe: `{root_path}`")
-    st.stop()
-    
 col1, col2 = st.columns(2)
 with col1:
     # Seleccionar el centro
-    center_options = [folder for folder in sorted(os.listdir(root_path)) if os.path.isdir(os.path.join(root_path, folder))]
+    center_options = [entry["name"] for entry in folder["centers"]]
 
     if not center_options:
         st.warning("No se han encontrado carpetas de centros.")
         st.stop()
 
-    center = st.selectbox("Centro", center_options)
-    center_path = os.path.join(root_path, center)
+    center = st.selectbox("CENTRO", center_options)
+    selected_center = next(entry for entry in folder["centers"] if entry["name"] == center)
 
 with col2:
     # Seleccionar el área
-    area_options = [folder for folder in sorted(os.listdir(center_path)) if os.path.isdir(os.path.join(center_path, folder))]
+    area_options = [entry["name"] for entry in selected_center["areas"]]
 
     if not area_options:
         st.warning(f"No se han encontrado áreas dentro del centro `{center}`.")
         st.stop()
 
-    area = st.selectbox("Área", area_options)
-    area_path = os.path.join(center_path, area)
-
-    files = list_structures_file(area_path)
+    area = st.selectbox("ÁREA", area_options)
+    selected_area = next(entry for entry in selected_center["areas"] if entry["name"] == area)
+    existing_files = selected_area["files"]
+    files = [name for name in existing_files if name.lower().endswith(".xlsx")]
 
 if not files:
-    if "deleted_structure" in st.session_state:
-        st.success(f"Estructura `{st.session_state.pop('deleted_structure')}` eliminada.")
     st.info("No hay estructuras disponibles.")
     st.stop()
 
 selected_file = st.selectbox("Selecciona una estructura", files)
 
-selected_path = os.path.join(area_path, selected_file)
-
-try:
-    structure_df = pd.read_excel(selected_path)
-except Exception as e:
-    st.error(f"No se pudo leer la estructura: {e}")
+structure = st.session_state.get("browser_structure")
+if not structure or (structure["folder_id"], structure["center"], structure["area"], structure["file"]) != (
+    folder["id"], center, area, selected_file
+):
+    pending = st.session_state.get("folder_pending")
+    if not pending or (pending["action"] == "load" and
+                       (pending["folder_id"], pending["center"], pending["area"], pending["file"]) !=
+                       (folder["id"], center, area, selected_file)):
+        queue_folder_action("load", center=center, area=area, file=selected_file)
+        st.rerun()
+    st.info("Cargando la estructura seleccionada...")
     st.stop()
 
+st.divider()
 tab_edit, tab_delete = st.tabs(["EDITAR", "ELIMINAR"])
 
 # Editar una estructura
 with tab_edit:
     try:
-        common_params, specific_params = extract_parameters(selected_path)
+        common_params, specific_params = read_structure_parameters(structure)
     except Exception as e:
         st.error(f"No se pudieron extraer los parámetros de la estructura: {e}")
         st.stop()
 
-    form_key = f"edit_form_{area_path}_{selected_file}"
+    form_key = f"edit_form_{folder['id']}_{center}_{area}_{selected_file}"
 
     structure_type = common_params.get("structure_type", common_params.get("type", "R"))
     coord_dirs = ["X+", "X-", "Y+", "Y-"]
@@ -400,6 +396,7 @@ with tab_edit:
         "GUARDAR CAMBIOS",
         type="primary",
         use_container_width=True,
+        disabled=bool(st.session_state.get("folder_pending")),
     ):
         if (
             not location.isdigit()
@@ -476,38 +473,27 @@ with tab_edit:
             }
 
         try:
-            result = edit_structure(
-                area=area,
-                area_path=area_path,
-                selected_file=selected_file,
-                common=common,
-                specific=specific,
-            )
-            st.session_state["edited_structure_saved"] = result["name"]
+            output_files = edit_structure_files(structure, existing_files, area, common, specific)
+            queue_folder_action("save", center=center, area=area, files=output_files)
             st.rerun()
 
         except Exception as e:
             st.error(f"No se pudo guardar la estructura: {e}")
 
-    if "edited_structure_saved" in st.session_state:
-        st.success(f"Nueva versión guardada: `{st.session_state.pop('edited_structure_saved')}`")
+    if st.session_state.get("folder_pending", {}).get("action") == "save":
+        st.info("Guardando la nueva versión en la carpeta seleccionada...")
 
 with tab_delete:
     confirm_delete = st.toggle(f"Eliminar el archivo {selected_file}")
 
-    if st.button("ELIMINAR ESTRUCTURA", type="primary", disabled=not confirm_delete, width="stretch"):
+    if st.button("ELIMINAR ESTRUCTURA", type="primary",
+                 disabled=not confirm_delete or bool(st.session_state.get("folder_pending")), width="stretch"):
         try:
-            delete_structure(area_path=area_path, selected_file=selected_file)
-            # También eliminar JSON asociado si existe
-            json_path = os.path.splitext(selected_path)[0] + ".json"
-
-            if os.path.exists(json_path):
-                os.remove(json_path)
-            st.session_state["deleted_structure"] = selected_file
+            queue_folder_action("delete", center=center, area=area, file=selected_file)
             st.rerun()
 
         except Exception as e:
             st.error(f"No se pudo eliminar la estructura: {e}")
 
-    if "deleted_structure" in st.session_state:
-        st.success(f"Archivo eliminado: `{st.session_state.pop('deleted_structure')}`")
+    if st.session_state.get("folder_pending", {}).get("action") == "delete":
+        st.info("Eliminando la estructura de la carpeta seleccionada...")

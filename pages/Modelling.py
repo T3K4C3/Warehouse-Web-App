@@ -1,13 +1,8 @@
-import os
 import sys
-import tkinter as tk
-from tkinter import filedialog
 from pathlib import Path
 import streamlit as st
-import pandas as pd
-import json
-from io import BytesIO
-from engine.structure_builder import (generate_rack, generate_drive_in, next_count, save_excel,)
+from engine.structure_builder import generate_rack, generate_drive_in
+from engine.browser_folder import create_structure_files, folder_access, queue_folder_action, valid_folder_name
 
 # Permite importar los módulos que están dentro de /engine
 project_root = Path(__file__).resolve().parent.parent
@@ -32,59 +27,20 @@ def reset_structure_form():
     for key in list(st.session_state.keys()):
         if key.startswith(current_form):
             del st.session_state[key]
-    for key in ("structure_df", "structure_parameters", "saved_path"):
+    for key in ("structure_df", "structure_parameters", "structure_saved_message"):
         st.session_state.pop(key, None)
     st.session_state["structure_form_id"] += 1
 
 # Configuración de la carpeta raíz del proyecto
-st.subheader("CONFIGURACIÓN")
-
-if "root_path" not in st.session_state:
-    st.session_state["root_path"] = ""
-
-col_path, col_button = st.columns([5, 1])
-
-with col_path:
-    st.session_state["root_path"] = st.text_input("CARPETA PRINCIPAL", value=st.session_state["root_path"])
-
-with col_button:
-    st.write("")
-    st.write("")
-    if st.button("Seleccionar carpeta", width="content"):
-
-        root = tk.Tk()
-        root.withdraw()
-        root.wm_attributes("-topmost", 1)
-        initial_path = st.session_state["root_path"]
-        if os.path.isdir(initial_path):
-            selected = filedialog.askdirectory(initialdir=initial_path)
-        else:
-            selected = filedialog.askdirectory()
-        root.destroy()
-
-        if selected:
-            st.session_state["root_path"] = selected
-            st.rerun()
-
-root_path = st.session_state["root_path"]
-
-if not root_path:
-    st.warning("Selecciona o escribe la carpeta principal para continuar.")
+folder = folder_access()
+if not folder:
+    st.warning("Selecciona la carpeta principal para continuar.")
     st.stop()
-
-if not os.path.isdir(root_path):
-    st.error(f"La carpeta no existe: `{root_path}`")
-    st.stop()
-
-
+    
 col1, col2 = st.columns(2)
 
 # Selecciona o crea un centro
-center_options = [
-    folder
-    for folder in sorted(os.listdir(root_path))
-    if os.path.isdir(os.path.join(root_path, folder))
-]
+center_options = [entry["name"] for entry in folder["centers"]]
 
 with col1:
     center = st.selectbox("CENTRO", center_options + ["Añade un centro..."], key=f"{form_key}_center")
@@ -95,10 +51,13 @@ if not center:
     st.warning("Selecciona un centro para continuar")
     st.stop()
 
-center_path = os.path.join(root_path, center)
+if not valid_folder_name(center):
+    st.error("El nombre del centro no es válido para una carpeta.")
+    st.stop()
 
 # Selecciona o crea un área
-area_options = ([folder for folder in sorted(os.listdir(center_path)) if os.path.isdir(os.path.join(center_path, folder))] if os.path.isdir(center_path) else [])
+selected_center = next((entry for entry in folder["centers"] if entry["name"] == center), None)
+area_options = [entry["name"] for entry in selected_center["areas"]] if selected_center else []
 
 with col2:
     area = st.selectbox("ÁREA", area_options + ["Añade un área..."], key=f"{form_key}_area",)
@@ -110,10 +69,11 @@ if not area:
     st.warning("Selecciona un área para continuar")
     st.stop()
 
-area_path = os.path.join(center_path, area)
-
-# Se crean las carpetas del centro y del área si todavía no existen
-os.makedirs(area_path, exist_ok=True)
+if not valid_folder_name(area):
+    st.error("El nombre del área no es válido para una carpeta.")
+    st.stop()
+selected_area = next((entry for entry in selected_center["areas"] if entry["name"] == area), None) if selected_center else None
+existing_files = selected_area["files"] if selected_area else []
 st.divider()
 
 # Parametros Generales
@@ -462,7 +422,8 @@ else:
         "coord_dir": coord_dir,
     }
 
-generate_button = st.button("GENERAR ESTRUCTURA", type="primary", width="stretch")
+generate_button = st.button("GENERAR ESTRUCTURA", type="primary", width="stretch",
+                            disabled=bool(st.session_state.get("folder_pending")))
 
 # Generación de la estructura
 if generate_button:
@@ -492,23 +453,29 @@ if generate_button:
             st.exception(e)
             st.stop()
 
-# Guardar la estructura generada en disco
+# Preparar los archivos para guardarlos en el navegador
     all_parameters = {**parameters,**specific_parameters,}
-    count = next_count(area_path, area, structure_type)
-    saved_path = save_excel(df, area_path, area, structure_type, count, parameters=all_parameters)
+    try:
+        files = create_structure_files(df, area, structure_type, all_parameters, existing_files)
+        st.session_state.pop("structure_saved_message", None)
+        queue_folder_action("save", center=center, area=area, files=files,
+                            message_key="structure_saved_message")
+    except Exception as e:
+        st.error(f"No se pudo preparar la estructura: {e}")
+        st.stop()
 
 # Guardar la estructura generada en la memoria de sesión
     st.session_state["structure_df"] = df
     st.session_state["structure_parameters"] = all_parameters
-    st.session_state["saved_path"] = saved_path
+    st.rerun()
 
 # Mostrar la estructura generada si existe en la memoria de sesión
 if "structure_df" in st.session_state:
     df = st.session_state["structure_df"]
-    st.divider()
-    st.success("Estructura generada con éxito.")
-    
-    if "saved_path" in st.session_state:
-        st.info(f"Archivo guardado en: `{st.session_state['saved_path']}`")
+    if st.session_state.get("folder_pending", {}).get("action") == "save":
+        st.info("Guardando la estructura en la carpeta seleccionada...")
 
-    st.button("CREAR NUEVA ESTRUCTURA", on_click=reset_structure_form, width="stretch")
+    st.button("CREAR NUEVA ESTRUCTURA", on_click=reset_structure_form, width="stretch",
+              disabled=bool(st.session_state.get("folder_pending")))
+    if "structure_saved_message" in st.session_state:
+        st.success(f"Estructura generada con éxito.")

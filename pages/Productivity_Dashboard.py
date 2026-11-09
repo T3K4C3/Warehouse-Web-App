@@ -254,7 +254,7 @@ if st.session_state["productivity_data"] is not None:
         if not filtered_orders.empty:
             cases_user = (filtered_orders.groupby("USER")["PICK QTY"].sum().reset_index())
 
-            fig = px.bar(cases_user, x="PICK QTY", y="USER", orientation="h", title="CAJAS POR MOZO", text="PICK QTY")            
+            fig = px.bar(cases_user, x="PICK QTY", y="USER", color_discrete_sequence=px.colors.qualitative.Safe, orientation="h", title="CAJAS POR MOZO", text="PICK QTY")            
             fig.update_traces(texttemplate="%{text:,.0f}", textposition="auto")
             fig.update_layout(xaxis_title="CAJAS", yaxis_title="MOZOS", height=400)
             st.plotly_chart(fig, width="stretch")
@@ -264,7 +264,6 @@ if st.session_state["productivity_data"] is not None:
 
     with chart_col2:
         if not filtered_orders.empty:
-            # Cajas por usuario y día, divididas entre el TOTAL SHIFT de ese mismo día
             daily_cases = filtered_orders.copy()
             daily_cases["USER"] = daily_cases["USER"].astype(str)
             daily_cases["DAY"] = pd.to_datetime(daily_cases["DATE"], dayfirst=True, errors="coerce").dt.normalize()
@@ -284,7 +283,7 @@ if st.session_state["productivity_data"] is not None:
             user_productivity_chart["CASES / HOUR"] = (user_productivity_chart["CASES"] / user_productivity_chart["HOURS"].replace(0, pd.NA))
             user_productivity_chart["CASES / HOUR"] = (user_productivity_chart["CASES / HOUR"].fillna(0).astype(float).round(1))
 
-            fig = px.bar(user_productivity_chart, x="CASES / HOUR", y="USER", orientation="h", title="CAJAS POR HORA", text="CASES / HOUR")
+            fig = px.bar(user_productivity_chart, x="CASES / HOUR", y="USER", color_discrete_sequence=px.colors.qualitative.Safe, orientation="h", title="CAJAS POR HORA", text="CASES / HOUR")
             fig.update_traces(texttemplate="%{text:.1f}", textposition="auto")
             fig.update_layout(xaxis_title="CAJAS/HORA", yaxis_title="MOZOS", height=400)
             st.plotly_chart(fig, width="stretch")
@@ -303,7 +302,7 @@ if st.session_state["productivity_data"] is not None:
 
             cases_hour = (temp_hour.groupby("HOUR")["PICK QTY"].sum().reset_index())
 
-            fig = px.line(cases_hour, x="HOUR", y="PICK QTY", markers=True, title="PRODUCTIVIDAD POR HORA")
+            fig = px.line(cases_hour, x="HOUR", y="PICK QTY", markers=True, color_discrete_sequence=px.colors.qualitative.Safe, title="PRODUCTIVIDAD POR HORA")
             fig.update_layout(xaxis_title="HORA", yaxis_title="CAJAS", height=400)
             st.plotly_chart(fig, width="stretch")
 
@@ -311,7 +310,7 @@ if st.session_state["productivity_data"] is not None:
         if not filtered_orders.empty:
             group_user = (filtered_orders.groupby(["ORDER GROUP"])["PICK QTY"].sum().reset_index())
 
-            fig = px.pie(group_user,names="ORDER GROUP", values="PICK QTY", color="ORDER GROUP", title="CAJAS POR GRUPO PICKING",)
+            fig = px.pie(group_user,names="ORDER GROUP", color_discrete_sequence=px.colors.qualitative.Safe, values="PICK QTY", color="ORDER GROUP", title="CAJAS POR GRUPO PICKING",)
             fig.update_layout(height=400)
             st.plotly_chart(fig, width="stretch")
 

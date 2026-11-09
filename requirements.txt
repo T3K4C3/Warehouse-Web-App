@@ -1,0 +1,12 @@
+streamlit>=1.66.1
+pandas
+numpy
+plotly
+matplotlib
+seaborn
+openpyxl
+xlsxwriter
+reportlab
+qrcode
+Pillow
+tqdm
