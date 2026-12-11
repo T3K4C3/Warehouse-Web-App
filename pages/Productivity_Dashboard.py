@@ -196,6 +196,8 @@ uploaded_file = st.file_uploader(
     help="Sube el archivo de Execution > Inventory > Transactions."
 )
 
+st.caption("Columnas requeridas: Date, Owner, User, Source Type, Activity, Quantity, Gross Weight, To LPN, Lottable07, To Location.")
+
 if uploaded_file is None:
     st.info("Carga el archivo para generar el dashboard.")
     st.stop()
