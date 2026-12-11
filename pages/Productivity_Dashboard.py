@@ -1,321 +1,386 @@
 import streamlit as st
-import tempfile
-from pathlib import Path
 import pandas as pd
-import os
-from io import BytesIO
 import plotly.express as px
-import plotly.graph_objects as go
+from io import BytesIO
+from datetime import datetime
 
 st.set_page_config(page_title="Productividad", page_icon="🛠️", layout="wide")
 
 st.title("PRODUCTIVIDAD")
 st.divider()
 
-if "productivity_data" not in st.session_state:
-    st.session_state["productivity_data"] = None
+def find_column(df, candidates, required=True):
+    lookup = {str(col).strip().upper(): col for col in df.columns}
+    for candidate in candidates:
+        found = lookup.get(candidate.strip().upper())
+        if found is not None:
+            return found
+    if required:
+        raise ValueError(f"Faltan: {', '.join(candidates)}")
+    return None
 
-if "productivity_excel" not in st.session_state:
-    st.session_state["productivity_excel"] = None
+def prepare_data(uploaded_file):
+    df = pd.read_excel(uploaded_file)
+    df.columns = [str(col).strip() for col in df.columns]
 
-if "productivity_filename" not in st.session_state:
-    st.session_state["productivity_filename"] = None
+    col_date = find_column(df, ["Date", "Transaction Date"])
+    col_owner = find_column(df, ["OWNER", "Owner"])
+    col_user = find_column(df, ["User", "Username", "ADDWHO"])
+    col_source = find_column(df, ["Source Type", "SourceType"])
+    col_activity = find_column(df, ["Activity"])
+    col_qty = find_column(df, ["Quantity", "Qty"])
+    col_weight = find_column(df, ["Gross Weight", "GrossWeight"])
+    col_lpn = find_column(df, ["To LPN", "ToLPN"])
+    col_lottable = find_column(df, ["Lottable07", "Lottable 07"], required=False)
+    col_location = find_column(df, ["To Location", "ToLocation"], required=False)
 
-col1, col2 = st.columns(2)
+    rename = {
+        col_date: "DateTime",
+        col_owner: "Owner",
+        col_user: "User",
+        col_source: "Source Type",
+        col_activity: "Activity",
+        col_qty: "Quantity",
+        col_weight: "Gross Weight",
+        col_lpn: "To LPN",
+    }
+    if col_lottable:
+        rename[col_lottable] = "Lottable07"
+    if col_location:
+        rename[col_location] = "To Location"
 
-with col1:
+    df = df.rename(columns=rename)
 
-    task_file = st.file_uploader(
-        "Archivo Task",
-        type=["xlsx"],
-        key="productivity_task",
+    df["DateTime"] = pd.to_datetime(df["DateTime"], dayfirst=True, errors="coerce")
+    df = df.dropna(subset=["DateTime"]).copy()
+
+    df["Date"] = df["DateTime"].dt.date
+    df["Hour"] = df["DateTime"].dt.hour
+    df["Owner"] = df["Owner"].astype("string").str.strip()
+    df["User"] = df["User"].astype("string").str.strip()
+    df["Source Type"] = df["Source Type"].astype("string").str.strip()
+    df["Activity"] = df["Activity"].astype("string").str.strip()
+    df["Quantity"] = pd.to_numeric(df["Quantity"], errors="coerce").fillna(0)
+    df["Gross Weight"] = pd.to_numeric(df["Gross Weight"], errors="coerce").fillna(0)
+
+    df["Shift"] = df["DateTime"].dt.hour.map(
+        lambda hour: "MAÑANA" if 6 <= hour < 14
+        else "TARDE" if 14 <= hour < 22
+        else "NOCHE"
     )
+    df = df.dropna(subset=["Owner", "User"]).copy()
+    df = df[df["Owner"].ne("") & df["User"].ne("")].copy()
 
-    detail_file = st.file_uploader(
-        "Archivo Pick Detail",
-        type=["xlsx"],
-        key="productivity_detail",
+    return df
+
+
+def build_summary(df):
+    if df.empty:
+        return {}
+
+    df_shift = (
+        df.groupby(["Owner", "User", "Date"], as_index=False)
+        .agg(
+            Start=("DateTime", "min"),
+            End=("DateTime", "max")
+        )
     )
-
-    orders_file = st.file_uploader(
-        "Archivo Orders",
-        type=["xlsx"],
-        key="productivity_orders",
-    )
-
-
-with col2:
-
-    asn_file = st.file_uploader(
-        "Archivo ASN / Detail",
-        type=["xlsx"],
-        key="productivity_asn",
-    )
-
-    trans_file = st.file_uploader(
-        "Archivo Transactions / Moves",
-        type=["xlsx"],
-        key="productivity_trans",
-    )
-
-    pack_file = st.file_uploader(
-        "Archivo Pack",
-        type=["xlsx"],
-        key="productivity_pack",
-    )
-
-process_button = st.button("GENERAR REPORTE", type="primary", width="stretch")
-
-if process_button:
-    if not (task_file and detail_file and orders_file and asn_file and trans_file and pack_file):
-
-        st.error("Carga los archivos necesarios")
-        st.stop()
-    progress_bar = st.progress(0)
-    status_box = st.empty()
-    process_status = st.empty()
-
-    with tempfile.TemporaryDirectory() as temp_dir:
-
-        temp_path = Path(temp_dir)
-
-        input_path = temp_path / "INPUT"
-        output_path = temp_path / "OUTPUT"
-
-        input_path.mkdir()
-        output_path.mkdir()
-
-        status_box.info("Guardando archivos en memoria")
-
-        uploaded_files = {"task.xlsx": task_file,
-                          "detail.xlsx": detail_file,
-                          "orders.xlsx": orders_file,
-                          "asn.xlsx": asn_file,
-                          "trans.xlsx": trans_file,
-                          "pack.xlsx": pack_file
-                          }
-        saved_paths = {}
-
-        for i, (filename, uploaded_file) in enumerate(uploaded_files.items()):
-
-            path = input_path / filename
-            with open(path, "wb") as file:
-                file.write(uploaded_file.getbuffer())
-            saved_paths[filename] = path
-
-            progress_bar.progress(int((i + 1) / len(uploaded_files) * 15))
-
-        try:
-            status_box.info("Trabajando en el reporte...")
-
-            from engine.productivity_corrected import process_productivity
-
-            result = process_productivity(str(saved_paths["task.xlsx"]),
-                                          str(saved_paths["detail.xlsx"]),
-                                          str(saved_paths["orders.xlsx"]),
-                                          str(saved_paths["asn.xlsx"]),
-                                          str(saved_paths["trans.xlsx"]),
-                                          str(saved_paths["pack.xlsx"]),
-                                          str(output_path)
-                                          )
-            progress_bar.progress(65)
-            status_box.info("Generando archivo Excel...")
-
-            excel_files = list(output_path.glob("*.xlsx"))
-
-            if not excel_files:
-                raise FileNotFoundError("Hubo un error al generar el archivo Excel")
-
-            excel_path = excel_files[0]
-
-            sheets = pd.read_excel(excel_path, sheet_name=None)
-
-            st.session_state["productivity_data"] = sheets
-            
-            with open(excel_path, "rb") as file:
-
-                excel_bytes = file.read()
-
-            st.session_state["productivity_excel"] = excel_bytes
-
-            st.session_state["productivity_filename"] = excel_path.name
-
-            progress_bar.progress(100)
-
-            status_box.success("El reporte se ha generado con éxito")
-
-        except Exception as exc:
-
-            progress_bar.empty()
-            status_box.error("Hubo un error al generar el reporte")
-            st.exception(exc)
-
-
-if st.session_state["productivity_data"] is not None:
-
-    data = st.session_state["productivity_data"]
-
-    orders = data.get("Order Analysis", pd.DataFrame()).copy()
-
-    user_summary = data.get("User Summary", pd.DataFrame()).copy()
-
-    hour_summary = data.get("Work Summary", pd.DataFrame()).copy()
-      
-    owner_group = data.get("QTY/H Owner and Order Group", pd.DataFrame()).copy()
-
-    if not orders.empty and "DATE" in orders.columns:
-
-        orders["DATE_DT"] = pd.to_datetime(orders["DATE"], dayfirst=True, errors="coerce")
-
-    st.divider()
-    st.subheader("FILTROS")
-
-    filter_col1, filter_col2, filter_col3, filter_col4 = (st.columns(4))
-
-    with filter_col1:
-        if (not orders.empty and "DATE_DT" in orders.columns and orders["DATE_DT"].notna().any()):
-            min_date = orders["DATE_DT"].min().date()
-            max_date = orders["DATE_DT"].max().date()
-            selected_dates = st.date_input("FECHAS",
-                                           value=(min_date, max_date),
-                                           min_value=min_date,
-                                           max_value=max_date
-                                           )
-        else:
-            selected_dates = None
-
-    with filter_col2:
-        users = sorted(orders["USER"].dropna().astype(str).unique()) if not orders.empty and "USER" in orders.columns else []
-
-        selected_users = st.multiselect("MOZOS", users, placeholder="Escriba para buscar...",)
-
-    with filter_col3:
-        order_groups = sorted(orders["ORDER GROUP"].dropna().astype(str).unique()) if (not orders.empty and "ORDER GROUP" in orders.columns) else []
-
-        selected_order_groups = st.multiselect("GRUPO PICKING", order_groups, placeholder="Escriba para buscar...")
-
-    with filter_col4:
-        owners = sorted(orders["OWNER"].dropna().astype(str).unique()) if (not orders.empty and "OWNER" in orders.columns) else []
-
-        selected_owners = st.multiselect("CLIENTE", owners, placeholder="Escriba para buscar...")
-
-    filtered_orders = orders.copy()
-
-    if (selected_dates and len(selected_dates) == 2 and "DATE_DT" in filtered_orders.columns):
-
-        start_date = pd.Timestamp(selected_dates[0])
-        
-        end_date = (pd.Timestamp(selected_dates[1]) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1))
-
-        filtered_orders = filtered_orders[(filtered_orders["DATE_DT"] >= start_date) & (filtered_orders["DATE_DT"] <= end_date)]
-
-    if selected_users:
-
-        filtered_orders = filtered_orders[filtered_orders["USER"].astype(str).isin(selected_users)]
-
-    if selected_order_groups:
-        
-        filtered_orders = filtered_orders[filtered_orders["ORDER GROUP"].astype(str).isin(selected_order_groups)]
-
-    if selected_owners:
-        
-        filtered_orders = filtered_orders[filtered_orders["OWNER"].astype(str).isin(selected_owners)]
-        
-
-    total_cases = (filtered_orders["PICK QTY"].sum() if not filtered_orders.empty else 0)
-
-    total_orders = (filtered_orders["ORDERKEY"].nunique() if not filtered_orders.empty else 0)
-
-    total_users = (filtered_orders["USER"].nunique() if not filtered_orders.empty else 0)
-
-    total_hour = 0
-    if not hour_summary.empty and {"USER", "TOTAL SHIFT"}.issubset(hour_summary.columns):
-        shift_df = hour_summary.copy()
-        if selected_users:
-            shift_df = shift_df[shift_df["USER"].astype(str).isin(selected_users)]
-        if selected_dates and len(selected_dates) == 2 and "DATE" in shift_df.columns:
-            shift_dates = pd.to_datetime(shift_df["DATE"], dayfirst=True, errors="coerce")
-            shift_df = shift_df[(shift_dates >= pd.Timestamp(selected_dates[0])) & (shift_dates < pd.Timestamp(selected_dates[1]) + pd.Timedelta(days=1))]
-        total_hour = pd.to_timedelta(shift_df["TOTAL SHIFT"].astype(str), errors="coerce").sum().total_seconds() / 3600
-
-    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-
-    kpi1.metric("CAJAS", f"{total_cases:,.0f}")
-
-    kpi2.metric("PEDIDOS", f"{total_orders:,.0f}")
-
-    kpi3.metric("MOZOS", f"{total_users:,.0f}")
-
-    kpi4.metric("HORAS EFECTIVAS", f"{total_hour:,.1f}")
+    df_shift["Duration"] = (
+        (df_shift["End"] - df_shift["Start"]).dt.total_seconds() / 3600
+    ).clip(lower=0).round(2)
     
-    chart_col1, chart_col2 = st.columns(2)
+    df_shift["Start"] = df_shift["Start"].dt.time
+    df_shift["End"] = df_shift["End"].dt.time  
+    
+    df_pick_raw = df[df["Source Type"].str.upper().eq("PICKING")].copy()
+    df_pick = (
+        df_pick_raw.groupby(["Owner", "User", "Date"], as_index=False)
+        .agg(
+            Weight=("Gross Weight", "sum"),
+            Qty=("Quantity", "sum"),
+            Drops=("To LPN", "nunique")
+        ).round(2)
+    )
+    df_pick = df_pick.merge(df_shift, on=["Owner", "User", "Date"], how="left")
+    df_pick["Weight/h"] = (df_pick["Weight"] / df_pick["Duration"].where(df_pick["Duration"] > 0)).round(2)
+    df_pick["Qty/h"] = (df_pick["Qty"] / df_pick["Duration"].where(df_pick["Duration"] > 0)).round(2)
+    df_pick["Drops/h"] = (df_pick["Drops"] / df_pick["Duration"].where(df_pick["Duration"] > 0)).round(2)
 
-    with chart_col1:
-        if not filtered_orders.empty:
-            cases_user = (filtered_orders.groupby("USER")["PICK QTY"].sum().reset_index())
+    receipt_raw = df[df["Source Type"].str.casefold().eq("ntrreceiptdetailadd")].copy()
+    receipt_keys = ["Owner", "Date", "To LPN"]
+    receipt_raw = receipt_raw.drop_duplicates(subset=receipt_keys)
 
-            fig = px.bar(cases_user, x="PICK QTY", y="USER", color_discrete_sequence=px.colors.qualitative.Safe, orientation="h", title="CAJAS POR MOZO", text="PICK QTY")            
-            fig.update_traces(texttemplate="%{text:,.0f}", textposition="auto")
-            fig.update_layout(xaxis_title="CAJAS", yaxis_title="MOZOS", height=400)
-            st.plotly_chart(fig, width="stretch")
-        
-        else:
-            st.info("No hay datos disponibles para los filtros seleccionados.")
+    if "Lottable07" in receipt_raw.columns:
+        df_receipt = (receipt_raw.groupby(["Owner", "Date", "Lottable07"], as_index=False)
+            .agg(
+                Weight=("Gross Weight", "sum"),
+                Qty=("Quantity", "sum"),
+                LPNs=("To LPN", "nunique")
+            ).round(2)
+        )
+    else:
+        df_receipt = (
+            receipt_raw.groupby(["Owner", "Date"], as_index=False)
+            .agg(
+                Weight=("Gross Weight", "sum"),
+                Qty=("Quantity", "sum"),
+                LPNs=("To LPN", "nunique")
+            ).round(2)
+        )
 
-    with chart_col2:
-        if not filtered_orders.empty:
-            daily_cases = filtered_orders.copy()
-            daily_cases["USER"] = daily_cases["USER"].astype(str)
-            daily_cases["DAY"] = pd.to_datetime(daily_cases["DATE"], dayfirst=True, errors="coerce").dt.normalize()
-            daily_cases = daily_cases.groupby(["USER", "DAY"], as_index=False)["PICK QTY"].sum().rename(columns={"PICK QTY": "CASES"})
+    load_raw = df[df["Activity"].str.casefold().eq("shipment")].copy()
+    df_load = (load_raw.groupby(["Owner", "User", "Date"], as_index=False)
+        .agg(
+            Weight=("Gross Weight", "sum"),
+            Drops=("To LPN", "nunique")
+        ).round(2)
+    )
+    df_load["Weight"] = df_load["Weight"].abs()
 
-            if (not hour_summary.empty and {"USER", "DATE", "TOTAL SHIFT"}.issubset(hour_summary.columns)):
-                daily_shift = hour_summary[["USER", "DATE", "TOTAL SHIFT"]].copy()
-                daily_shift["USER"] = daily_shift["USER"].astype(str)
-                daily_shift["DAY"] = pd.to_datetime(daily_shift["DATE"], dayfirst=True, errors="coerce").dt.normalize()
-                daily_shift["SHIFT_HOURS"] = pd.to_timedelta(daily_shift["TOTAL SHIFT"].astype(str), errors="coerce").dt.total_seconds() / 3600
-                daily_shift = daily_shift.groupby(["USER", "DAY"], as_index=False)["SHIFT_HOURS"].sum()
-                daily = daily_cases.merge(daily_shift, on=["USER", "DAY"], how="inner")
-            else:
-                daily = daily_cases.assign(SHIFT_HOURS=pd.NA).iloc[0:0]
+    putaway_sources = ["NSPRFPA02", "NSPRFRL01"]
+    putaway_raw = df[df["Source Type"].astype(str).str.upper().isin(putaway_sources)].copy()
 
-            user_productivity_chart = daily.groupby("USER", as_index=False).agg(CASES=("CASES", "sum"), HOURS=("SHIFT_HOURS", "sum"))
-            user_productivity_chart["CASES / HOUR"] = (user_productivity_chart["CASES"] / user_productivity_chart["HOURS"].replace(0, pd.NA))
-            user_productivity_chart["CASES / HOUR"] = (user_productivity_chart["CASES / HOUR"].fillna(0).astype(float).round(1))
+    if "To Location" in putaway_raw.columns:
+        putaway_raw = putaway_raw.drop_duplicates(subset=["Owner", "User", "Date", "To LPN"])
+        putaway_raw["Level"] = pd.to_numeric(putaway_raw["To Location"].astype(str).str[6:8], errors="coerce")
+        putaway_raw["Putaway"] = putaway_raw["Level"].ge(9).astype(int)
+        putaway_raw["Replenishment"] = putaway_raw["Level"].lt(9).astype(int)
+        df_putaway = (putaway_raw.groupby(["Owner", "User", "Date"], as_index=False)
+            .agg(
+                Putaway=("Putaway", "sum"),
+                Replenishment=("Replenishment", "sum")
+            )
+        )
+    else:
+        df_putaway = pd.DataFrame(columns=["Owner", "User", "Date", "Putaway", "Replenishment"])
 
-            fig = px.bar(user_productivity_chart, x="CASES / HOUR", y="USER", color_discrete_sequence=px.colors.qualitative.Safe, orientation="h", title="CAJAS POR HORA", text="CASES / HOUR")
-            fig.update_traces(texttemplate="%{text:.1f}", textposition="auto")
-            fig.update_layout(xaxis_title="CAJAS/HORA", yaxis_title="MOZOS", height=400)
-            st.plotly_chart(fig, width="stretch")
+    df_hourly = (df_pick_raw.groupby("Hour", as_index=False)
+        .agg(
+            Qty=("Quantity", "sum"),
+            Transactions=("Quantity", "count"),
+            Users=("User", "nunique")
+        )
+    )
+    df_hourly = (
+        df_hourly.set_index("Hour")
+        .reindex(range(24), fill_value=0)
+        .rename_axis("Hour")
+        .reset_index()
+    )
 
-        else:
-            st.info("No hay datos disponibles para los filtros seleccionados.")
+    return {
+        "picking": df_pick,
+        "receipt": df_receipt,
+        "load": df_load,
+        "putaway": df_putaway,
+        "hourly": df_hourly,
+    }
 
-    chart_col3, chart_col4 = st.columns(2)
 
-    with chart_col3:
-        if not filtered_orders.empty:
-            temp_hour = filtered_orders.copy()
+def excel_report(summary):
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        for key, sheet in [
+            ("picking", "PICKING"),
+            ("receipt", "RECEIPT"),
+            ("load", "LOAD"),
+            ("putaway", "PUTAWAY"),
+        ]:
+            summary[key].to_excel(writer, sheet_name=sheet, index=False)
+    output.seek(0)
+    return output.getvalue()
 
-            temp_hour["START ORDER"] = pd.to_datetime(temp_hour["START ORDER"].astype(str), errors="coerce")
-            temp_hour["HOUR"] = (temp_hour["START ORDER"].dt.hour)
+uploaded_file = st.file_uploader(
+    "Archivo Transacciones",
+    type=["xlsx"],
+    help="Sube la exportación de transacciones de Infor WMS."
+)
 
-            cases_hour = (temp_hour.groupby("HOUR")["PICK QTY"].sum().reset_index())
+if uploaded_file is None:
+    st.info("Carga el archivo para generar el dashboard.")
+    st.stop()
 
-            fig = px.line(cases_hour, x="HOUR", y="PICK QTY", markers=True, color_discrete_sequence=px.colors.qualitative.Safe, title="PRODUCTIVIDAD POR HORA")
-            fig.update_layout(xaxis_title="HORA", yaxis_title="CAJAS", height=400)
-            st.plotly_chart(fig, width="stretch")
+try:
+    df_transaction = prepare_data(uploaded_file)
+except Exception as exc:
+    st.error("No se pudo procesar el archivo. Comprueba las columnas.")
+    st.exception(exc)
+    st.stop()
 
-    with chart_col4:
-        if not filtered_orders.empty:
-            group_user = (filtered_orders.groupby(["ORDER GROUP"])["PICK QTY"].sum().reset_index())
+if df_transaction.empty:
+    st.warning("El archivo no es válido.")
+    st.stop()
 
-            fig = px.pie(group_user,names="ORDER GROUP", color_discrete_sequence=px.colors.qualitative.Safe, values="PICK QTY", color="ORDER GROUP", title="CAJAS POR GRUPO PICKING",)
-            fig.update_layout(height=400)
-            st.plotly_chart(fig, width="stretch")
+st.subheader("FILTROS")
 
-    if st.session_state["productivity_excel"]:
-        st.download_button(label="DESCARGAR REPORTE",
-                           data=st.session_state["productivity_excel"],
-                           file_name=st.session_state["productivity_filename"],
-                           mime=("application/vnd.openxmlformats-" "officedocument.spreadsheetml.sheet"), width="stretch")
+filter_col1, filter_col2, filter_col3 = st.columns(3)
+
+with filter_col1:
+    owner_options = sorted(df_transaction["Owner"].dropna().unique().tolist())
+    selected_owners = st.multiselect(
+        "CLIENTE",
+        options=owner_options,
+        placeholder="Todos los clientes"
+    )
+
+with filter_col2:
+    user_base = df_transaction[
+        df_transaction["Owner"].isin(selected_owners)
+    ] if selected_owners else df_transaction
+    user_options = sorted(user_base["User"].dropna().unique().tolist())
+    selected_users = st.multiselect(
+        "USUARIO",
+        options=user_options,
+        placeholder="Todos los usuarios"
+    )
+
+with filter_col3:
+    day_base = user_base[
+        user_base["User"].isin(selected_users)
+    ] if selected_users else user_base
+    day_options = sorted(day_base["Date"].dropna().unique().tolist())
+    selected_days = st.multiselect(
+        "FECHA",
+        options=day_options,
+        format_func=lambda value: value.strftime("%d/%m/%Y"),
+        placeholder="Todos los días"
+    )
+
+df_filter = df_transaction.copy()
+if selected_owners:
+    df_filter = df_filter[df_filter["Owner"].isin(selected_owners)]
+if selected_users:
+    df_filter = df_filter[df_filter["User"].isin(selected_users)]
+if selected_days:
+    df_filter = df_filter[df_filter["Date"].isin(selected_days)]
+
+if df_filter.empty:
+    st.warning("No hay datos para los filtros seleccionados.")
+    st.stop()
+
+summary = build_summary(df_filter)
+
+px.defaults.template = "plotly_white"
+
+total_boxes = summary["picking"]["Qty"].sum()
+total_load_kg = summary["load"]["Weight"].sum()
+total_receipt_kg = summary["receipt"]["Weight"].sum()
+
+k1, k2, k3 = st.columns(3)
+k1.metric("CAJAS", f"{total_boxes:,.0f}")
+k2.metric("KG CARGADOS", f"{total_load_kg:,.2f}")
+k3.metric("KG RECIBIDOS", f"{total_receipt_kg:,.2f}")
+
+chart_df = (
+    summary["picking"].groupby("User", as_index=False)["Qty"]
+    .sum().sort_values("Qty", ascending=False)
+)
+if not chart_df.empty:
+    fig = px.bar(
+        chart_df,
+        x="Qty",
+        y="User",
+        orientation="h",
+        text="Qty",
+        color="User",
+        color_continuous_scale=px.colors.qualitative.Safe,
+        title="CAJAS POR USUARIO",
+        labels={"Qty": "CAJAS", "User": "USUARIO"}
+    )
+    fig.update_traces(texttemplate="%{text:,.0f}", textposition="outside", cliponaxis=False)
+    fig.update_layout(
+        xaxis_title="CAJAS",
+        yaxis_title="MOZOS",
+        height=420,
+        showlegend=False,
+        )
+    st.plotly_chart(fig, width="stretch")
+else:
+    st.info("No hay datos para los filtros seleccionados.")
+
+hourly_df = summary["hourly"].copy()
+if not hourly_df.empty and hourly_df["Qty"].sum() > 0:
+
+    fig = px.line(
+        hourly_df,
+        x="Hour",
+        y="Qty",
+        title="CAJAS POR HORA",
+        color_discrete_sequence=px.colors.qualitative.Safe,
+        labels={"Hour": "HORA", "Qty": "CAJAS"}
+    )
+    
+    fig.update_traces(
+        mode="lines",
+        line=dict(shape="spline", smoothing=1.1, width=3),
+        fill="tozeroy",
+        fillcolor="rgba(59, 130, 246, 0.10)",
+        hovertemplate="Hora: %{x}:00<br>Cajas: %{y:,.0f}<extra></extra>"
+    )
+
+    fig.update_layout(
+        height=390,
+        showlegend=False,
+        xaxis=dict(
+            title="HORA",
+            tickmode="linear",
+            dtick=1,
+            range=[-0.5, 23.5]
+        ),
+        yaxis_title="CAJAS",
+        margin=dict(l=20, r=35, t=75, b=35),
+        hovermode="x unified"
+    )
+    st.plotly_chart(fig, width="stretch")
+else:
+    st.info("No hay datos para los filtros seleccionados.")
+
+movements = (
+    summary["putaway"].groupby("User", as_index=False)
+    [["Putaway", "Replenishment"]].sum()
+)
+if not movements.empty and movements[["Putaway", "Replenishment"]].to_numpy().sum() > 0:
+    movements_long = movements.melt(
+        id_vars="User",
+        value_vars=["Putaway", "Replenishment"],
+        var_name="Tipo",
+        value_name="Movimientos"
+    )
+    fig = px.bar(
+        movements_long,
+        x="Movimientos",
+        y="User",
+        color="Tipo",
+        barmode="group",
+        orientation="h",
+        text="Movimientos",
+        title="MOVIMIENTOS POR USUARIO",
+        labels={"Movimientos": "MOVIMIENTOS", "User": "USUARIO", "Tipo": "TIPO"},
+        color_discrete_sequence=px.colors.qualitative.Safe
+    )
+    fig.update_traces(textposition="outside", cliponaxis=False)
+    fig.update_layout(
+        height=max(350, 65 * len(movements)),
+        legend_title_text="",
+        margin=dict(l=20, r=55, t=65, b=35)
+    )
+    st.plotly_chart(fig, width="stretch")
+else:
+    st.info("No hay datos para los filtros seleccionados.")
+
+
+report = excel_report(summary)
+stamp = datetime.now().strftime("%d-%m-%Y")
+st.download_button(
+    "DESCARGAR REPORTE EXCEL",
+    data=report,
+    file_name=f"PRODUCTIVITY_{stamp}.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    use_container_width=True
+)
+
+st.caption(
+    "Nota: la duración se estima como el intervalo entre la primera y última "
+    "transacción del usuario en el día. No equivale necesariamente a horas "
+    "efectivas trabajadas."
+)
