@@ -193,7 +193,7 @@ def excel_report(summary):
 uploaded_file = st.file_uploader(
     "Archivo Transacciones",
     type=["xlsx"],
-    help="Sube la exportación de transacciones de Infor WMS."
+    help="Sube el archivo de Execution > Inventory > Transactions."
 )
 
 if uploaded_file is None:
