@@ -73,7 +73,6 @@ def prepare_data(uploaded_file):
 
     return df
 
-
 def build_summary(df):
     if df.empty:
         return {}
@@ -176,7 +175,6 @@ def build_summary(df):
         "hourly": df_hourly,
     }
 
-
 def excel_report(summary):
     output = BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
@@ -193,7 +191,7 @@ def excel_report(summary):
 uploaded_file = st.file_uploader(
     "Archivo Transacciones",
     type=["xlsx"],
-    help="Sube el archivo de Execution > Inventory > Transactions."
+    help="Sube la exportación de transacciones de Infor WMS."
 )
 
 st.caption("Columnas requeridas: Date, Owner, User, Source Type, Activity, Quantity, Gross Weight, To LPN, Lottable07, To Location.")
@@ -215,7 +213,7 @@ if df_transaction.empty:
 
 st.subheader("FILTROS")
 
-filter_col1, filter_col2, filter_col3 = st.columns(3)
+filter_col1, filter_col2, filter_col3, filter_col4 = st.columns(4)
 
 with filter_col1:
     owner_options = sorted(df_transaction["Owner"].dropna().unique().tolist())
@@ -247,6 +245,14 @@ with filter_col3:
         format_func=lambda value: value.strftime("%d/%m/%Y"),
         placeholder="Todos los días"
     )
+    
+with filter_col4:
+    shift_options = sorted(df_transaction["Shift"].dropna().unique().tolist())
+    selected_shifts = st.multiselect(
+        "TURNOS",
+        options=shift_options,
+        placeholder="Todos los turnos"
+    )
 
 df_filter = df_transaction.copy()
 if selected_owners:
@@ -255,6 +261,8 @@ if selected_users:
     df_filter = df_filter[df_filter["User"].isin(selected_users)]
 if selected_days:
     df_filter = df_filter[df_filter["Date"].isin(selected_days)]
+if selected_shifts:
+    df_filter = df_filter[df_filter["Shift"].isin(selected_shifts)]
 
 if df_filter.empty:
     st.warning("No hay datos para los filtros seleccionados.")
@@ -369,7 +377,6 @@ if not movements.empty and movements[["Putaway", "Replenishment"]].to_numpy().su
     st.plotly_chart(fig, width="stretch")
 else:
     st.info("No hay datos para los filtros seleccionados.")
-
 
 report = excel_report(summary)
 stamp = datetime.now().strftime("%d-%m-%Y")
