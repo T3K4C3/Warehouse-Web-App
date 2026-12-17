@@ -30,9 +30,8 @@ structure_rename = {
     "add_levels": "ADD_LEVELS", "number_levels": "NUM_LEVELS",
 }
 
-# Configura el entorno solicitando al usuario la carpeta raíz del centro, el archivo de KiSoft y la altura de la viga.
 def setup_environment():
-
+# Configuración inicial por parte del usuario
     default_root = read_root() or ""
     selected_root = ask_text("Introduce la carpeta de los archivos del centro", "ESTRUCTURAS")
     if not selected_root:
@@ -41,7 +40,6 @@ def setup_environment():
     base_user_dir = os.path.join(os.path.dirname(state_file), "USUARIO")
     root = selected_root if os.path.isabs(selected_root) else os.path.abspath(os.path.join(base_user_dir, selected_root))
     
-    # Si la ruta no existe, intentamos buscarla directamente dentro de USUARIO
     if not os.path.exists(root):
         potential_root = os.path.join(base_user_dir, selected_root)
         if os.path.exists(potential_root):
@@ -54,7 +52,6 @@ def setup_environment():
         raise ValueError("[WRN] Debes indicar el archivo de KiSoft.")
     if not kisoft_input.lower().endswith(".xlsx"):
         kisoft_input += ".xlsx"
-    # El archivo KiSoft relativo se busca en la misma carpeta del script.
     kisoft = kisoft_input if os.path.isabs(kisoft_input) else os.path.join(root, kisoft_input)
 
     if not os.path.exists(kisoft):
@@ -63,40 +60,34 @@ def setup_environment():
     beam = ask_float("Introduce la altura de la viga (cm)", 13)
     return root, kisoft, beam
 
-# Convierte una serie de medidas en milímetros a centímetros, manejando errores y valores no numéricos.
 def mm_to_cm(series):
+# Convierte en centímetros desde milímetros
     values = series.astype(str).str.strip()
-
-    # KiSoft puede mezclar texto como "2,700" con valores numéricos como 2.7,
-    # que en el Excel representan 2.700 mm.
     normalized = values.str.replace(r"(?<=\d)[,.](?=\d{3}(?:\D|$))", "", regex=True)
     millimeters = pd.to_numeric(normalized, errors="coerce")
     millimeters = millimeters.where(millimeters.abs() >= 100, millimeters * 1000)
 
     return (millimeters.fillna(0) / 10).astype(int)
-# Convierte una columna de un DataFrame a numérica, manejando errores y valores no numéricos, y rellenando con un valor por defecto.
+
 def num(df, col, default=0.0):
+# Convierte a tipo numérico
     if col not in df.columns:
         return pd.Series(default, index=df.index, dtype="float64")
     return pd.to_numeric(df[col], errors="coerce").fillna(default)
 
-# Convierte una serie a formato de dos dígitos, manejando errores y valores no numéricos, y rellenando con ceros a la izquierda.
-def two_digit(series):
-    return pd.to_numeric(series, errors="coerce").fillna(0).astype(int).astype(str).str.zfill(2)
-
-# Normaliza un nombre de columna eliminando espacios, guiones, puntos y otros caracteres, y convirtiendo a minúsculas.
 def normalize_col(name):
+# Normaliza el nombre de la columna
     return re.sub(r"_+", "_", re.sub(r"[\s\-./]+", "_", str(name).strip().lower())).strip("_")
 
-# Verifica si están las columnas requeridas en una lista de columnas.
 def required_columns(columns):
+# Verifica las columnas necesarias en el DataFrame
     normalized = {normalize_col(col) for col in columns}
     return (
         any(col in normalized for col in {"loc_base", "location_base", "location"})
         or {"sa", "ai", "field", "bin"}.issubset(normalized))
 
-# Lee un archivo de Excel y devuelve un DataFrame de la primera hoja que contenga las columnas requeridas, o lanza un error si no se encuentra ninguna.
 def read_excel(path):
+# Lee un archivo Excel y devuelve un DataFrame con las columnas necesarias
     with pd.ExcelFile(path) as xls:
         sheet = next(
             (s for s in xls.sheet_names if required_columns(xls.parse(s, nrows=0).columns.tolist())),
@@ -106,8 +97,8 @@ def read_excel(path):
             raise ValueError("[ERR] No se encontraron las columnas requeridas.")
         return xls.parse(sheet).copy()
 
-# Verifica si un archivo es un Excel válido para procesar, excluyendo archivos temporales, de salida o el mismo KiSoft, y asegurándose de que contenga las columnas requeridas en alguna hoja.
 def is_valid_excel(path, root_path, kisoft_path):
+# Verifica si un archivo Excel es válido para procesar
     print(f"[DEBUG] Evaluando archivo: {path}")
 
     name = os.path.basename(path).lower()
@@ -134,15 +125,13 @@ def is_valid_excel(path, root_path, kisoft_path):
         print(f"[DEBUG] {path} descartado porque: <motivo>")
         return False
 
-# Repite los valores de nivel 0 a los niveles 10, 20, etc. para cada combinación de SA/AI/FIELD, tomando la fila con mayor suma de dimensiones como referencia.
 def propagate_level10(df):
+# Propaga el nivel 10 a partir de los niveles inferiores si es necesario
     for (sa, ai, field), grp in df.groupby(["SA", "AI", "FIELD"]):
 
-        # Si KiSoft trae niveles reales → NO PROPAGAR
         if grp["LEVEL"].nunique() > 1:
             continue
 
-        # Si solo hay nivel 0 → entonces sí propagamos
         lvl0 = grp[grp["LEVEL"] == 0]
         if lvl0.empty:
             continue
@@ -158,6 +147,7 @@ def propagate_level10(df):
     return df
 
 def prepare_kisoft(path):
+# Prepara el archivo de dimensiones para su procesamiento posterior
     with pd.ExcelFile(path) as xls:
         df = pd.concat([xls.parse(s) for s in xls.sheet_names], ignore_index=True)
     df.columns = df.columns.str.strip()
@@ -168,11 +158,10 @@ def prepare_kisoft(path):
         print(f"[ERR] En archivo {path} faltan columnas: {missing}")
         raise ValueError(f"Faltan las columnas: {missing}")
 
-
     df = df.dropna(subset=kisoft_required).copy()
-    df["SA"] = two_digit(df["SA"])
-    df["AI"] = two_digit(df["AI"])
-    df["FIELD"] = two_digit(df["FIELD"])
+    df["SA"] = pd.to_numeric(df["SA"], errors="coerce").fillna(0).astype(int).astype(str).str.zfill(2)
+    df["AI"] = pd.to_numeric(df["AI"], errors="coerce").fillna(0).astype(int).astype(str).str.zfill(2)
+    df["FIELD"] = pd.to_numeric(df["FIELD"], errors="coerce").fillna(0).astype(int).astype(str).str.zfill(2)
     df["LEVEL"] = pd.to_numeric(df["LEVEL"], errors="coerce").fillna(0).astype(int)
 
     for mm_col, cm_col in [("Depth_mm", "Depth_cm"), ("Height_mm", "Height_cm")]:
@@ -189,6 +178,7 @@ def prepare_kisoft(path):
     )
 
 def prepare_structure(path):
+# Prepara el archivo de estructura para su procesamiento posterior
     df = read_excel(path)
     df.columns = df.columns.str.strip()
     lower = {normalize_col(c): c for c in df.columns}
@@ -207,7 +197,7 @@ def prepare_structure(path):
         raise ValueError(f"Faltan las columnas: {missing}")
 
     for col in ["SA", "AI", "FIELD", "BIN"]:
-        df[col] = two_digit(df[col])
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int).astype(str).str.zfill(2)
 
     if "FOOTPRINT" not in df.columns:
         df["FOOTPRINT"] = 0
@@ -216,9 +206,8 @@ def prepare_structure(path):
 
     return df
 
-
-# Se añaden niveles adicionales (10, 20, etc.) solo si el grupo solo tiene nivel 0, según la configuración en la estructura.
 def add_levels_kisoft(df_struct, df_kis):
+# Agrega niveles adicionales al DF de las dimensiones
     add_levels = "ADD_LEVELS" in df_struct.columns and str(df_struct["ADD_LEVELS"].iloc[0]).strip().upper() in {"1", "S", "Y"}
     if not add_levels:
         return df_kis
@@ -245,8 +234,8 @@ def add_levels_kisoft(df_struct, df_kis):
         return pd.concat([df_kis, pd.DataFrame(extra)], ignore_index=True)
     return df_kis
 
-# Para cada fila de la estructura, se buscan las filas correspondientes en KiSoft por SA/AI/FIELD, y se generan nuevas filas con la información combinada, incluyendo la ubicación y dimensiones.
 def expand_levels(df_structure, df_kis):
+# Rellena los niveles de ubicación basándose en la estructura y el archivo de dimensiones
     rows = []
     for _, srow in df_structure.iterrows():
         subset = df_kis[
@@ -268,8 +257,8 @@ def expand_levels(df_structure, df_kis):
             rows.append(row)
     return pd.DataFrame(rows)
 
-# Se combina la localización si es un pool, sumando el ancho de los bins y tomando la media de las coordenadas, y se asigna al primer nivel del grupo.
 def merge_pool(df):
+# Combina los bins si es pool, ajustando el ancho total y centrando las coordenadas X e Y
     result = []
     for _, grp in df.groupby(["SA", "AI", "FIELD"]):
         is_pool = (grp.get("POOL", pd.Series(0, index=grp.index)).astype(str) == "1").any()
@@ -277,7 +266,6 @@ def merge_pool(df):
             result.extend(grp.to_dict("records"))
             continue
         base = grp.iloc[0]
-        # El ancho del pool se toma del primer valor disponible entre WIDTH_OVERRIDE, WIDTH_CHANNEL o WIDTH (del bin).
         bin_width = (
             float(base.get("WIDTH_OVERRIDE", 0) or 0)
             or float(base.get("WIDTH_CHANNEL", 0) or 0)
@@ -298,10 +286,9 @@ def merge_pool(df):
             result.append(row)
     return pd.DataFrame(result)
 
-# Se aplica el ancho de la estructura, tomando en cuenta las posibles sobrescrituras para ubicaciones normales, canales de drive-in y pools, según la configuración en la estructura.
 def apply_structural_width(df):
+# Si es un drive-in o un pool, aplica el ancho que indica el usuario o la estructura
     df = df.copy()
-    # El ancho final se deriva de estructura (override/canal), no de KiSoft.
     width = pd.Series(0.0, index=df.index)
     pool_mask = df.get("POOL", pd.Series("0", index=df.index)).astype(str) == "1"
     type_series = df.get("TYPE", df.get("type", pd.Series("", index=df.index))).astype(str).str.upper()
@@ -317,7 +304,6 @@ def apply_structural_width(df):
     drive_width = width_channel.where(width_channel > 0, width_override)
     width.loc[drive_in_mask] = drive_width.loc[drive_in_mask]
 
-    # Para pool, usar el primer valor disponible entre WIDTH_OVERRIDE, WIDTH_CHANNEL o WIDTH (del bin)
     pool_width = width_override.where(width_override > 0, width_channel)
     pool_width = pool_width.where(pool_width > 0, width_bin)
     width.loc[pool_mask] = (pool_width * bins_per_module).loc[pool_mask]
@@ -326,27 +312,24 @@ def apply_structural_width(df):
     df["WIDTH"] = width
     return df
 
-# Ajusta el footprint para ubicaciones pool según nivel:
-# - LOCLEVEL < 9  -> footprint 0
-# - LOCLEVEL >= 9 -> footprint = número de bins del módulo (BINS_MOD)
 def apply_pool(df):
+# Ajusta el footprint, bins por módulo y ubicación para pools
     df = df.copy()
     pool_mask = pd.to_numeric(df.get("POOL", df.get("pool", 0)), errors="coerce").fillna(0).astype(int) == 1
     if not pool_mask.any():
         return df
 
     loclevel = pd.to_numeric(df.get("LOCLEVEL", 0), errors="coerce").fillna(0).astype(int)
-    bins_per_module = pd.to_numeric(df.get("BINS_MOD", df.get("bins_mod", 1)), errors="coerce").fillna(1).astype(int)
-    bins_per_module = bins_per_module.clip(lower=1)
+    bins_module = pd.to_numeric(df.get("BINS_MOD", df.get("bins_mod", pd.Series(1, index=df.index))),errors="coerce").fillna(1).astype(int)
+    bins_module = bins_module.clip(lower=1)
 
     df.loc[pool_mask & (loclevel < 9), "FOOTPRINT"] = 0
-    df.loc[pool_mask & (loclevel >= 9), "FOOTPRINT"] = bins_per_module.loc[pool_mask & (loclevel >= 9)]
+    df.loc[pool_mask & (loclevel >= 9), "FOOTPRINT"] = bins_module.loc[pool_mask & (loclevel >= 9)]
     df["footprint"] = df.get("FOOTPRINT", 0)
     return df
 
-# Se genera la route sequence para el picking según el modo configurado (principio o final).
-# Las alturas usan el mismo ID de estructura que su ubicación de picking.
 def assign_ploc(df, mode):
+# Genera la secuencia de picking, "p" para principio del pasillo, "f" para final del pasillo
     df = df.copy()
     mode = "p" if str(mode).strip().lower() in {"p", "principio"} else "f"
     df["LOGICALLOCATION"] = ""
@@ -368,34 +351,29 @@ def assign_ploc(df, mode):
         picking["STRUCTURE_ID"] = (
             picking["ID_ESTRUCTURA"].astype("string").str.strip().replace({"": pd.NA, "nan": pd.NA})
         )
-        ids_by_structure = (
+        ids_structure = (
             picking.dropna(subset=["STRUCTURE_ID"])
             .drop_duplicates(["SA", "AI", "FIELD"])
             .set_index(["SA", "AI", "FIELD"])["STRUCTURE_ID"]
         )
 
-        is_picking = pd.to_numeric(df["LOCLEVEL"], errors="coerce").fillna(0) < 10
-        # Picking: ubicación asignada por P/F (su field es el que ocupa en LOGICALLOCATION).
-        # Reserva: su propia ubicación, sin depender de P/F.
-        source = df["LOGICALLOCATION"].astype("string").where(is_picking, df["LOCATION"].astype("string"))
+        picking_loc = pd.to_numeric(df["LOCLEVEL"], errors="coerce").fillna(0) < 10
+        source = df["LOGICALLOCATION"].astype("string").where(picking_loc, df["LOCATION"].astype("string"))
         keys = pd.MultiIndex.from_arrays([df["SA"], df["AI"], source.str[4:6]])
         structure_ids = pd.Series(
-            ids_by_structure.reindex(keys).to_numpy(), index=df.index, dtype="string"
+            ids_structure.reindex(keys).to_numpy(), index=df.index, dtype="string"
         )
-        has_structure_id = structure_ids.notna() & source.notna() & source.ne("")
-        df.loc[has_structure_id, "LOGICALLOCATION"] = (
-            df.loc[has_structure_id, "SA"].astype("string")
-            + structure_ids.loc[has_structure_id].str.zfill(3)
-            + source.loc[has_structure_id].str[2:]
+        structure_id = structure_ids.notna() & source.notna() & source.ne("")
+        df.loc[structure_id, "LOGICALLOCATION"] = (
+            df.loc[structure_id, "SA"].astype("string")
+            + structure_ids.loc[structure_id].str.zfill(3)
+            + source.loc[structure_id].str[2:]
         )
 
     return df
 
-# Se asigna el share, de la siguiente forma:
-# - Si solo hay una ubicación para un bin, se asigna esa misma ubicación como share.
-# - Si hay dos ubicaciones para un bin, se asignan mutuamente como share.
-# - Si hay más de dos ubicaciones para un bin, se asigna como share la ubicación siguiente en orden de bin, y la primera ubicación se asigna como share de la última.
 def assign_share(df):
+# Comparte la ubicación según el número de bins en cada rack
     df = df.copy()
     df["SHAREWIDTHFROMLOC"] = ""
     df["SHAREWEIGHTCAPACITYFROMLOC"] = ""
@@ -411,7 +389,6 @@ def assign_share(df):
         if len(locs) == 1:
             share[bins[0]] = locs[0]
         else:
-            # Lógica lineal sin circularidad: prioriza vecino izquierdo; si no existe, usa el derecho.
             for i, b in enumerate(bins):
                 if i > 0:
                     share[b] = locs[i - 1]
@@ -426,11 +403,8 @@ def assign_share(df):
             df.loc[mask, ["SHAREWIDTHFROMLOC", "SHAREWEIGHTCAPACITYFROMLOC"]] = ref
     return df
 
-# Se asigna los commingle según el tipo de ubicación:
-# - Las ubicaciones de tipo R se asignan como PALLETFLOW, sin commingle.
-# - Las ubicaciones de tipo D se asignan como DRIVEI
-# - Las ubicaciones pool (footprint 0) se asignan como PCAROUSEL, con commingle en SKU y todos los lottables
 def apply_commingle(df):
+# Asigna los commingle según el tipo de ubicación: Racks, Drive-in y Pools
     df = df.copy()
     cols = [
         "COMMINGLESKU", "COMMINGLELOTTABLE1", "COMMINGLELOTTABLE2", "COMMINGLELOTTABLE3",
@@ -453,13 +427,8 @@ def apply_commingle(df):
     df.loc[type_pool, cols] = 1
     return df
 
-# Calcula la coordenada Z de cada ubicación de la siguiente forma:
-# - Se ordenan las filas por SA/AI/FIELD/BIN y LOCLEVEL.
-# - Level 0 se asigna Z=0
-# - Para cada nivel siguiente, se suma la altura del nivel anterior más la altura del bin.
-# - Si la ubicación tiene footprint 0 o 1, se suma además la altura de la viga.
-# - Footprint > 1 es un Drive-in y no se suma la viga
 def calculate_zcoords(df, beam_height_cm):
+# Calcula la coordenada Z de cada nivel, sumando la altura y la altura de la viga si corresponde
     output = []
     for _, grp in df.groupby(["SA", "AI", "FIELD", "BIN"], as_index=False):
         g = grp.sort_values("LOCLEVEL").copy()
@@ -476,6 +445,7 @@ def calculate_zcoords(df, beam_height_cm):
     return pd.concat(output, ignore_index=True) if output else df
 
 def to_wms_output(df, template_path):
+# Convierte el DF al formato de salida esperado por el WMS
     template = pd.read_excel(template_path, nrows=0)
     output = pd.DataFrame(columns=template.columns.tolist())
     for col in output.columns:
@@ -531,8 +501,8 @@ def to_wms_output(df, template_path):
             output[col] = ""
     return output
 
-
 def process_structure_file(structure_path, kisoft_path, beam_height_cm, template_path):
+# Procesa el archivo de estructura y genera la salida para el WMS
     df_structure = prepare_structure(structure_path)
     df_kis = add_levels_kisoft(df_structure, prepare_kisoft(kisoft_path))
     df_kis = df_kis.merge(df_structure[["SA", "AI", "FIELD"]].drop_duplicates(), on=["SA", "AI", "FIELD"], how="inner")
@@ -585,7 +555,7 @@ def generate_inventory_data(wms_path, root_path):
     weight_capacity_kg = num(df, "WEIGHTCAPACITY", 0)
     max_storage_height = float((z_coordinate + storage_height).max()) if total else 0.0
     volume = float((storage_width * storage_length * storage_height).sum())
-    total_kg = float(weight_capacity_kg.sum())
+    total_kg = float(weight_capacity_kg.sum())if total else 0.0
     height_per_level = max_storage_height / levels if levels else 0
     loc_per_module = picking / modules if modules else 0
     vol_per_module = volume / modules if modules else 0
@@ -614,8 +584,8 @@ def generate_inventory_data(wms_path, root_path):
     }
 
 def process_data_files(root_path, kisoft_path, beam_height_cm, template_path=None, progress_callback=None):
+# Procesa todos los archivos y genera la salida correspondiente para el WMS
     template_file = template_path or os.path.join(script_dir, "template_data.xlsx")
-
     files = [
         os.path.join(root, name)
         for root, _, names in os.walk(root_path)
@@ -651,7 +621,6 @@ def process_data_files(root_path, kisoft_path, beam_height_cm, template_path=Non
         if progress_callback:
             progress_callback(int((i + 1) / total_files * 100))
 
-    # Modo transaccional: si hay cualquier error, se aborta todo y se eliminan salidas parciales.
     if errors:
         for _, output_name in generated:
             try:
@@ -672,7 +641,6 @@ def process_data_files(root_path, kisoft_path, beam_height_cm, template_path=Non
     moved_outputs = []
     for structure_file, output_name in generated:
         rel = os.path.relpath(structure_file, root_path)
-        # Se guarda dentro de INFOR_WMS manteniendo la estructura de carpetas relativa al root de origen
         dest_folder = os.path.join(wms_root, os.path.dirname(rel))
         os.makedirs(dest_folder, exist_ok=True)
         dest = os.path.join(dest_folder, output_name)
