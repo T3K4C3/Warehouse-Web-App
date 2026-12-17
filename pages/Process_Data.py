@@ -1,6 +1,5 @@
 import streamlit as st
 import pandas as pd
-from engine.process_data import (process_structure_file, generate_inventory_data)
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -9,10 +8,13 @@ import shutil
 import zipfile
 import sys
 
-ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ENGINE_DIR = PROJECT_ROOT / "engine"
 
-if str(ENGINE_DIR) not in sys.path:
-    sys.path.insert(0, str(ENGINE_DIR))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from engine.process_data import (process_structure_file, generate_inventory_data)
 
 st.set_page_config(page_title="Procesar datos", page_icon="🛠️", layout="wide",)
 
@@ -91,7 +93,7 @@ if process_button:
         total_files = len(structure_paths)
 
         for index, structure_path in enumerate(structure_paths, start=1,):
-            status_text.info(f"Procesando {structure_path.name}: ({index}/{total_files})")
+            status_text.info(f"Procesando: {structure_path.name}     ({index}/{total_files})")
             try:
                 output_filename = process_structure_file(structure_path=str(structure_path),
                                                          kisoft_path=str(kisoft_path),
@@ -110,63 +112,52 @@ if process_button:
                 destination = output_path / generated_path.name
 
                 shutil.move(str(generated_path), str(destination))
-                st.success(f"Archivo generado: {destination.name}")
                 generated_files.append(destination)
 
             except Exception as exc:
+                st.exception(exc)
                 errors.append(
-                    {
-                        "File": structure_path.name,
-                        "Error": str(exc),
-                    }
-                )
-
+                    {"File": structure_path.name, "Error": str(exc)})
             progress_bar.progress(index / total_files)
 
         if errors:
             status_text.error("Proceso con errores.")
             st.error("Algunos archivos no pudieron ser procesados.")
             error_df = pd.DataFrame(errors)
+            st.dataframe(error_df)
 
             for generated_file in generated_files:
                 try:
                     generated_file.unlink()
                 except Exception:
                     pass
-
             st.stop()
 
-        status_text.info("Generando inventario de almacén...")
-
+        status_text.info("Generando inventario...")
         inventory_rows = []
 
         for generated_file in generated_files:
-
             try:
                 row = generate_inventory_data(str(generated_file), str(output_path))
-
+                
                 if row is not None:
                     inventory_rows.append(row)
 
             except Exception as exc:
-                errors.append(
-                    {
-                        "File": generated_file.name,
-                        "Error": str(exc),
-                    }
-                )
+                st.exception(exc)
+                errors.append({"File": generated_file.name, "Error": str(exc)})
 
         if errors:
             status_text.error("Error al generar el inventario.")
             error_df = pd.DataFrame(errors)
             st.error("Ocurrió un error al generar el inventario de almacén.")
+            st.dataframe(error_df)
             st.stop()
 
         inventory_df = pd.DataFrame(inventory_rows)
 
         st.session_state["processed_wms_files"] = generated_files.copy()
         st.session_state["inventory_dataframe"] = inventory_df.copy()
-
         inventory_buffer = BytesIO()
 
         with pd.ExcelWriter(inventory_buffer, engine="openpyxl",) as writer:
@@ -188,13 +179,7 @@ if process_button:
 
         st.session_state["wms_zip"] = zip_buffer.getvalue()
         progress_bar.progress(1.0)
-        status_text.success("Proceso completado con éxito.")
-
-    st.download_button(label="DESCARGAR INVENTARIO", data=st.session_state["inventory_excel"],
-                       file_name=output_name,
-                       mime=("application/vnd.openxmlformats-officedocument.""spreadsheetml.sheet"),
-                       width="stretch"
-                       )
+        status_text.success("Proceso completado.")
     
     st.download_button(label="DESCARGAR TODOS LOS ARCHIVOS WMS",
                        data=st.session_state["wms_zip"],
