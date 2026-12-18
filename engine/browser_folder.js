@@ -81,7 +81,7 @@ export default function ({ parentElement, data, setTriggerValue }) {
     try {
       folder = await snapshot(root);
     } catch (error) {
-      warning = `La operación se completó, pero no se pudo actualizar la carpeta: ${error.message}. Pulsa «Actualizar carpeta».`;
+      warning = `No se pudo actualizar la carpeta: ${error.message}. Pulsa «Actualizar carpeta».`;
     }
     setTriggerValue("event", { kind, folder, message, warning });
   }
@@ -150,16 +150,16 @@ export default function ({ parentElement, data, setTriggerValue }) {
           written.push(file.name);
         }
       } catch (error) {
-        throw new Error(`No se pudo completar el guardado. Archivos terminados: ${written.join(", ") || "ninguno"}. Puede haber un archivo incompleto; revisa y actualiza la carpeta. ${error.message}`);
+        throw new Error(`Error al guardar archivos: ${written.join(", ") || "ninguno"}. Revisa y actualiza la carpeta. ${error.message}`);
       }
-      await reportCompletion("saved", root, `Se guardó la estructura correctamente. ${pending.files.map(file => file.name).join(", ")}`);
+      await reportCompletion("saved", root, `Guardado con éxito. ${pending.files.map(file => file.name).join(", ")}`);
     } else if (pending.action === "delete") {
       await area.removeEntry(pending.file);
       try {
         await area.removeEntry(pending.file.replace(/\.xlsx$/i, ".json"));
       } catch (error) {
         if (error.name !== "NotFoundError") {
-          throw new Error(`El Excel se eliminó, pero no se pudo eliminar su JSON. Cancela la operación y actualiza la carpeta: ${error.message}`);
+          throw new Error(`No se pudo eliminar el JSON: ${error.message}`);
         }
       }
       await reportCompletion("deleted", root, `Estructura ${pending.file} eliminada.`);
