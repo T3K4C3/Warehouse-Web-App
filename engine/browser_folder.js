@@ -152,7 +152,7 @@ export default function ({ parentElement, data, setTriggerValue }) {
       } catch (error) {
         throw new Error(`Error al guardar archivos: ${written.join(", ") || "ninguno"}. Revisa y actualiza la carpeta. ${error.message}`);
       }
-      await reportCompletion("saved", root, `Guardado con éxito. ${pending.files.map(file => file.name).join(", ")}`);
+      await reportCompletion("saved", root, `Guardado con éxito:  ${pending.files.map(file => file.name).join(", ")}`);
     } else if (pending.action === "delete") {
       await area.removeEntry(pending.file);
       try {
