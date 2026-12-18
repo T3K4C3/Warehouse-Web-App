@@ -335,8 +335,8 @@ def assign_ploc(df, mode):
     df["LOGICALLOCATION"] = ""
     for (_, _), grp in df.groupby(["SA", "AI"]):
         pick = grp[grp["LOCLEVEL"] < 10].copy()
-        pick["_field_num"] = pd.to_numeric(pick["FIELD"], errors="coerce").fillna(0).astype(int)
-        pick["_location_num"] = pd.to_numeric(pick["LOCATION"], errors="coerce").fillna(0).astype(int)
+        pick["_field_num"] = pd.Series(pd.to_numeric(pick["FIELD"], errors="coerce"),index=pick.index).fillna(0).astype(int)
+        pick["_location_num"] = pd.Series(pd.to_numeric(pick["LOCATION"], errors="coerce"),index=pick.index).fillna(0).astype(int)
         part = pick.sort_values(["_field_num", "_location_num"])
         locs = part["LOCATION"].tolist()
         mapped = locs if mode == "p" else locs[::-1]
